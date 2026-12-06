@@ -1,0 +1,81 @@
+﻿\documentclass[11pt,a4paper]{article}
+\usepackage[margin=0.85in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{hyperref}
+
+\title{\textbf{QueueEdge: Causal Counterfactual Analysis of Latency Asymmetry, Tail Jitter, and Queue-Priority Crowding in Limit Order Books}}
+\author{Poulastya Kar}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Standard event-driven backtesters frequently conflate exchange matching time with agent observation time, masking cancel-race adverse selection and inducing subtle lookahead leakage. We present \textbf{QueueEdge}, a deterministic, integer-tick discrete-event limit order book simulator that strictly separates outbound message transit, exchange matching, and inbound execution/market-data delivery. Using paired Common Random Numbers (CRN) across $R = 40$ realizations of jump-diffusion fundamental shocks and Poisson noise flow, we decompose passive market-maker PnL into effective half-spread capture and multi-horizon post-fill markouts. We establish three empirical findings: (1) passive markout at $\tau = 2.5\,\mu\text{s}$ crosses break-even from $+0.270\text{ ticks/lot}$ at co-located parity ($50\,\text{ns}$) to $-0.509\text{ ticks/lot}$ at $2500\,\text{ns}$ as Cancel-Race Win Rate ($\text{CRWR}$) falls from $98.95\%$ to $76.46\%$; (2) holding median latency fixed at $p_{50} = 250\,\text{ns}$ while increasing lognormal tail jitter ($\sigma: 0.0 \to 1.5$, $p_{99}: 250\,\text{ns} \to 6604\,\text{ns}$) reduces $\text{CRWR}$ to $66.12\%$ and worsens mean PnL by $2.5\times$; and (3) under direct queue competition, a fast market maker ($50\,\text{ns}$) offloads toxic sweeps onto a slower competitor ($300\,\text{ns}$), generating a $22\times$ gap in terminal PnL ($-5.51$ vs.\ $-123.20\text{ ticks}$).
+\end{abstract}
+
+\section{Causal Architecture \& Leak-Free Execution Semantics}
+QueueEdge models a single-instrument continuous double auction on an integer tick grid with nanosecond clock resolution and deterministic priority-queue tie-breaking via $(\text{timestamp}_{\text{ns}}, \text{sequence})$. Agents never inspect the internal order book; all interactions pass through three decoupled channels:
+\begin{enumerate}
+    \item \textbf{Outbound Transit ($\Delta_{\text{out}}$):} Order and cancellation submissions at agent time $t$ arrive at the exchange at $t + \Delta_{\text{out}}$.
+    \item \textbf{Exchange Matching:} Price-time-priority matching with cancel-aggressor self-trade prevention. A cancellation arriving at $t_{\text{cxl}}$ only succeeds if residual quantity remains live; prior fills cannot be reversed.
+    \item \textbf{Inbound Delivery ($\Delta_{\text{in}}$):} Execution reports and top-of-book \texttt{MarketData} snapshots reach subscribed agents at $t_{\text{exec}} + \Delta_{\text{in}}$.
+\end{enumerate}
+
+For every passive fill $i$ at exchange time $t_i$, execution price $P_i$, and side $s_i \in \{+1, -1\}$, realized markout at horizon $\tau$ decomposes into effective half-spread capture minus adverse selection:
+\begin{equation}
+\underbrace{s_i (M_{t_i + \tau} - P_i)}_{\text{Markout}_i(\tau)}
+=
+\underbrace{s_i (M_{t_i} - P_i)}_{\text{Half-Spread}_i}
+-
+\underbrace{s_i (M_{t_i} - M_{t_i + \tau})}_{\text{Adverse Selection}_i(\tau)},
+\end{equation}
+where $M_t = \frac{1}{2}(B_t + A_t)$ is the authoritative exchange mid-price.
+
+\section{Counterfactual Experiments (Common Random Numbers)}
+We freeze the exogenous jump-diffusion fundamental value process $V_t$ ($\lambda_{\text{jump}} = 1.5 \times 10^{-4}\,\text{ns}^{-1}$, $\sigma_{\text{jump}} = 2.5\text{ ticks}$), Poisson noise flow ($\lambda_{\text{noise}} = 2.5 \times 10^{-3}\,\text{ns}^{-1}$), and informed arbitrageur ($\delta_{\text{inf}} = 50\,\text{ns}$) across $R = 40$ paired seeds over $T = 250\,\mu\text{s}$.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{rrrrrrr}
+\toprule
+$\delta_{\text{MM}}$ (ns) & Mean PnL & 95\% Bootstrap CI & PnL / Lot & Half-Spread & Markout ($2.5\,\mu\text{s}$) & CRWR (\%) \\
+\midrule
+50 & $-28.84$ & $[-45.59, -11.86]$ & $-0.3621$ & $1.1257$ & $+0.2698$ & $98.95$ \\
+100 & $-82.31$ & $[-102.99, -61.21]$ & $-0.6464$ & $0.9055$ & $-0.1483$ & $96.51$ \\
+250 & $-118.58$ & $[-148.45, -89.60]$ & $-0.8639$ & $0.7805$ & $-0.3147$ & $92.22$ \\
+500 & $-111.01$ & $[-136.36, -85.40]$ & $-0.8127$ & $0.7027$ & $-0.2203$ & $88.09$ \\
+1000 & $-132.50$ & $[-169.13, -97.35]$ & $-1.0599$ & $0.5582$ & $-0.3596$ & $82.70$ \\
+2500 & $-130.91$ & $[-173.89, -93.79]$ & $-1.4239$ & $0.3455$ & $-0.5090$ & $76.46$ \\
+\bottomrule
+\end{tabular}
+\caption{Experiment 1: Symmetric one-way latency sweep across $R = 40$ CRN seeds.}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.92\textwidth]{figures/fig1_markout_curves.png}
+\caption{Post-fill markout decay $\mathbb{E}[\text{Markout}(\tau)]$ stratified by market-maker latency.}
+\end{figure}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.95\textwidth]{figures/fig2_cancel_race_cliff.png}
+\caption{Terminal MtM PnL (with 95\% bootstrap CIs) and Cancel-Race Win Rate decay.}
+\end{figure}
+
+\subsection{Tail Jitter at Constant Median \& Queue-Priority Crowding}
+In Experiment 2, we hold median latency fixed at $p_{50} = 250\,\text{ns}$ ($50\,\text{ns}$ floor plus lognormal jitter with $\mu = \ln 200$) while varying $\sigma \in \{0.0, 0.5, 1.0, 1.5\}$. Increasing $p_{99}$ from $250\,\text{ns}$ to $6604\,\text{ns}$ degrades $\text{CRWR}$ from $92.22\%$ to $66.12\%$ and worsens mean PnL from $-118.58$ to $-297.20\text{ ticks}$, while terminal inventory standard deviation jumps from $4.27$ to $12.71\text{ lots}$ at $\sigma = 1.0$.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.95\textwidth]{figures/fig3_jitter_vs_deterministic.png}
+\caption{Impact of lognormal tail jitter at constant median latency ($p_{50} = 250\,\text{ns}$).}
+\end{figure}
+
+In Experiment 3, placing a fast market maker ($50\,\text{ns}$) and a slow market maker ($300\,\text{ns}$) on the same book demonstrates queue-priority crowding: the fast quoter cancels ahead of informed sweeps ($\text{CRWR} = 98.51\%$, mean PnL $= -5.51\text{ ticks}$), leaving the slower quoter stranded at the front of the queue ($\text{CRWR} = 90.67\%$, adverse selection $= 1.1714\text{ ticks/lot}$, mean PnL $= -123.20\text{ ticks}$).
+
+\end{document}
