@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Protocol
@@ -100,7 +100,7 @@ class LatencyModel:
         key = (entity_id, channel)
         if key not in self._streams:
             ss = np.random.SeedSequence(
-                [self._root_seed, hash(entity_id) & 0xFFFFFFFF, hash(channel) & 0xFFFFFFFF]
+                [self._root_seed, __import__("zlib").crc32(entity_id.encode()), __import__("zlib").crc32(channel.encode())]
             )
             self._streams[key] = np.random.default_rng(ss)
         return self._streams[key]
