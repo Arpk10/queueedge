@@ -1,26 +1,26 @@
-﻿\documentclass[11pt,a4paper]{article}
+\documentclass[11pt,a4paper]{article}
 \usepackage[margin=0.85in]{geometry}
 \usepackage{amsmath,amssymb}
 \usepackage{booktabs}
 \usepackage{graphicx}
 \usepackage{hyperref}
 
-\title{\textbf{QueueEdge: Causal Counterfactual Analysis of Latency Asymmetry, Tail Jitter, and Queue-Priority Crowding in Limit Order Books}}
-\author{Poulastya Kar}
+\title{\textbf{QueueEdge (v0.5): Causal Counterfactual Analysis of Latency Asymmetry, Mean-Matched Tail Jitter, and Queue-Priority Crowding in Limit Order Books}}
+\author{Poulastya Kar \\ Department of Physics, Kirori Mal College, University of Delhi}
 \date{December 2026}
 
 \begin{document}
 \maketitle
 
 \begin{abstract}
-Standard event-driven backtesters frequently conflate exchange matching time with agent observation time, masking cancel-race adverse selection and inducing subtle lookahead leakage. We present \textbf{QueueEdge}, a deterministic, integer-tick discrete-event limit order book simulator that strictly separates outbound message transit, exchange matching, and inbound execution/market-data delivery. Using paired Common Random Numbers (CRN) across $R = 40$ realizations of jump-diffusion fundamental shocks and Poisson noise flow, we decompose passive market-maker PnL into effective half-spread capture and multi-horizon post-fill markouts. We establish three empirical findings: (1) passive markout at $\tau = 2.5\,\mu\text{s}$ crosses break-even from $+0.270\text{ ticks/lot}$ at co-located parity ($50\,\text{ns}$) to $-0.509\text{ ticks/lot}$ at $2500\,\text{ns}$ as Cancel-Race Win Rate ($\text{CRWR}$) falls from $98.95\%$ to $76.46\%$; (2) holding median latency fixed at $p_{50} = 250\,\text{ns}$ while increasing lognormal tail jitter ($\sigma: 0.0 \to 1.5$, $p_{99}: 250\,\text{ns} \to 6604\,\text{ns}$) reduces $\text{CRWR}$ to $66.12\%$ and worsens mean PnL by $2.5\times$; and (3) under direct queue competition, a fast market maker ($50\,\text{ns}$) offloads toxic sweeps onto a slower competitor ($300\,\text{ns}$), generating a $22\times$ gap in terminal PnL ($-5.51$ vs.\ $-123.20\text{ ticks}$).
+Backtesters that conflate exchange matching time with agent observation time can mask cancel-race adverse selection and introduce subtle lookahead leakage. We present \textbf{QueueEdge}, an integer-tick discrete-event limit order book simulator enforcing strict causal separation between outbound message transit, FIFO price-time-priority matching, and inbound execution/market-data delivery on an integer-nanosecond scheduler. Using deterministic \texttt{zlib.crc32} RNG seeding and paired Common Random Numbers (CRN) across $R = 40$ seeds ($2{,}000$-draw percentile bootstrap 95\% CIs) in a zero-fee environment, we establish three verified findings: (1) \textbf{Latency Asymmetry \& Edge Retention:} at co-located parity ($\Delta = 0$, taker $= 50\,\text{ns}$), $76\%$ of gross half-spread capture ($1.126\text{ ticks/lot}$) is consumed by sub-$2.5\,\mu\text{s}$ adverse selection ($-0.856$), leaving $+24.0\%$ retained ($+0.270$, 95\% CI $[+0.025, +0.484]$). Markout at $2.5\,\mu\text{s}$ changes sign in point estimate within $25\,\text{ns}$ of falling behind the taker, and is negative with a 95\% CI excluding zero by $+50\,\text{ns}$ (taker $= 50\,\text{ns}$) and $+25\,\text{ns}$ (taker $= 200\,\text{ns}$); retention keeps falling to $-46.6\%$ at $\Delta = +350\,\text{ns}$ (taker $= 50\,\text{ns}$). Terminal MtM PnL is negative at every tested latency, and the gap between PnL per lot and $10\,\mu\text{s}$ markout is $-0.413$ to $-0.665\text{ ticks/lot}$; its source is not yet decomposed; (2) \textbf{Mean-Matched Tail Jitter:} holding \emph{mean} one-way latency fixed at $250\,\text{ns}$ ($\mu = \ln 200 - \sigma^2/2$) while widening lognormal jitter from $\sigma = 0.0$ to $1.5$ increases mean loss by $1.75\text{--}1.98\times$ at $\sigma \ge 1.0$; and (3) \textbf{Crowding Control (Not Detected):} under same-book competition, a $300\,\text{ns}$ maker loses $-123.20\text{ ticks}$ alongside a $50\,\text{ns}$ competitor versus $-115.66\text{ ticks}$ alone, yielding a paired difference of $-7.54\text{ ticks}$ ($\text{SE} = 11.85$, 95\% CI $[-31.64, +15.55]$).
 \end{abstract}
 
 \section{Causal Architecture \& Leak-Free Execution Semantics}
 QueueEdge models a single-instrument continuous double auction on an integer tick grid with nanosecond clock resolution and deterministic priority-queue tie-breaking via $(\text{timestamp}_{\text{ns}}, \text{sequence})$. Agents never inspect the internal order book; all interactions pass through three decoupled channels:
 \begin{enumerate}
     \item \textbf{Outbound Transit ($\Delta_{\text{out}}$):} Order and cancellation submissions at agent time $t$ arrive at the exchange at $t + \Delta_{\text{out}}$.
-    \item \textbf{Exchange Matching:} Price-time-priority matching with cancel-aggressor self-trade prevention. A cancellation arriving at $t_{\text{cxl}}$ only succeeds if residual quantity remains live; prior fills cannot be reversed.
+    \item \textbf{Exchange Matching:} Price-time-priority matching with cancel-aggressor self-trade prevention and zero maker/taker fees. A cancellation arriving at $t_{\text{cxl}}$ only succeeds if residual quantity remains live; prior fills cannot be reversed.
     \item \textbf{Inbound Delivery ($\Delta_{\text{in}}$):} Execution reports and top-of-book \texttt{MarketData} snapshots reach subscribed agents at $t_{\text{exec}} + \Delta_{\text{in}}$.
 \end{enumerate}
 
@@ -32,50 +32,75 @@ For every passive fill $i$ at exchange time $t_i$, execution price $P_i$, and si
 -
 \underbrace{s_i (M_{t_i} - M_{t_i + \tau})}_{\text{Adverse Selection}_i(\tau)},
 \end{equation}
-where $M_t = \frac{1}{2}(B_t + A_t)$ is the authoritative exchange mid-price.
+where $M_t = \frac{1}{2}(B_t + A_t)$ is the authoritative exchange mid-price. We define \textbf{edge retention} at $\tau = 2.5\,\mu\text{s}$ as $\text{Retained} = \mathbb{E}[\text{Markout}(2.5\,\mu\text{s})] / \mathbb{E}[\text{Half-Spread}]$, and cancel-race performance via $\text{CRWR} = N_{\text{cancel\_ack}} / (N_{\text{cancel\_ack}} + N_{\text{cancel\_reject}})$.
 
-\section{Counterfactual Experiments (Common Random Numbers)}
-We freeze the exogenous jump-diffusion fundamental value process $V_t$ ($\lambda_{\text{jump}} = 1.5 \times 10^{-4}\,\text{ns}^{-1}$, $\sigma_{\text{jump}} = 2.5\text{ ticks}$), Poisson noise flow ($\lambda_{\text{noise}} = 2.5 \times 10^{-3}\,\text{ns}^{-1}$), and informed arbitrageur ($\delta_{\text{inf}} = 50\,\text{ns}$) across $R = 40$ paired seeds over $T = 250\,\mu\text{s}$.
+\section{Experiment 1: Latency Parity, Edge Retention \& Decomposition}
+We freeze exogenous jump-diffusion shocks $V_t$ ($\lambda_{\text{jump}} = 1.5 \times 10^{-4}\,\text{ns}^{-1}$, $\sigma_{\text{jump}} = 2.5\text{ ticks}$), Poisson noise flow ($\lambda_{\text{noise}} = 2.5 \times 10^{-3}\,\text{ns}^{-1}$), and the informed taker across $R = 40$ paired seeds over $T = 250\,\mu\text{s}$. We evaluate two taker baselines: $\delta_{\text{inf}} = 50\,\text{ns}$ and $200\,\text{ns}$.
 
 \begin{table}[h]
 \centering
 \small
-\begin{tabular}{rrrrrrr}
+\begin{tabular}{rrrrrrrrr}
 \toprule
-$\delta_{\text{MM}}$ (ns) & Mean PnL & 95\% Bootstrap CI & PnL / Lot & Half-Spread & Markout ($2.5\,\mu\text{s}$) & CRWR (\%) \\
+$\delta_{\text{inf}}$ (ns) & $\delta_{\text{MM}}$ (ns) & $\Delta$ (ns) & Mean PnL & $\text{mk}_0$ & $\text{adv}_{0\to 2.5}$ & $\text{mk}_{2.5}$ (95\% CI) & Retained & $\text{resid}_{>10}$ \\
 \midrule
-50 & $-28.84$ & $[-45.59, -11.86]$ & $-0.3621$ & $1.1257$ & $+0.2698$ & $98.95$ \\
-100 & $-82.31$ & $[-102.99, -61.21]$ & $-0.6464$ & $0.9055$ & $-0.1483$ & $96.51$ \\
-250 & $-118.58$ & $[-148.45, -89.60]$ & $-0.8639$ & $0.7805$ & $-0.3147$ & $92.22$ \\
-500 & $-111.01$ & $[-136.36, -85.40]$ & $-0.8127$ & $0.7027$ & $-0.2203$ & $88.09$ \\
-1000 & $-132.50$ & $[-169.13, -97.35]$ & $-1.0599$ & $0.5582$ & $-0.3596$ & $82.70$ \\
-2500 & $-130.91$ & $[-173.89, -93.79]$ & $-1.4239$ & $0.3455$ & $-0.5090$ & $76.46$ \\
+50 & 50 & $0$ & $-28.84$ & $1.126$ & $-0.856$ & $+0.270\;[+0.025, +0.484]$ & $+24.0\%$ & $-0.640$ \\
+50 & 75 & $+25$ & $-84.36$ & $0.953$ & $-1.010$ & $-0.057\;[-0.181, +0.065]$ & $-5.9\%$ & $-0.599$ \\
+50 & 100 & $+50$ & $-82.31$ & $0.905$ & $-1.054$ & $-0.148\;[-0.277, -0.026]$ & $-16.4\%$ & $-0.433$ \\
+50 & 200 & $+150$ & $-112.35$ & $0.815$ & $-1.141$ & $-0.326\;[-0.431, -0.221]$ & $-40.1\%$ & $-0.413$ \\
+50 & 250 & $+200$ & $-118.58$ & $0.780$ & $-1.095$ & $-0.315\;[-0.438, -0.196]$ & $-40.3\%$ & $-0.416$ \\
+50 & 400 & $+350$ & $-120.79$ & $0.715$ & $-1.048$ & $-0.333\;[-0.469, -0.202]$ & $-46.6\%$ & $-0.445$ \\
+\midrule
+200 & 50 & $-150$ & $-20.20$ & $1.375$ & $-1.226$ & $+0.149\;[-0.174, +0.404]$ & $+10.8\%$ & $-0.643$ \\
+200 & 100 & $-100$ & $-24.35$ & $1.227$ & $-1.016$ & $+0.211\;[+0.016, +0.387]$ & $+17.2\%$ & $-0.538$ \\
+200 & 200 & $0$ & $-34.73$ & $1.045$ & $-0.926$ & $+0.119\;[-0.026, +0.281]$ & $+11.4\%$ & $-0.665$ \\
+200 & 225 & $+25$ & $-89.66$ & $0.902$ & $-1.104$ & $-0.202\;[-0.349, -0.049]$ & $-22.4\%$ & $-0.494$ \\
+200 & 250 & $+50$ & $-87.95$ & $0.914$ & $-1.131$ & $-0.217\;[-0.386, -0.055]$ & $-23.7\%$ & $-0.476$ \\
+200 & 400 & $+200$ & $-92.51$ & $0.790$ & $-1.086$ & $-0.296\;[-0.442, -0.133]$ & $-37.4\%$ & $-0.478$ \\
 \bottomrule
 \end{tabular}
-\caption{Experiment 1: Symmetric one-way latency sweep across $R = 40$ CRN seeds.}
+\caption{Latency-parity sweep and per-lot markout decomposition ($R = 40$ CRN seeds, zero fees).}
 \end{table}
 
 \begin{figure}[h]
 \centering
-\includegraphics[width=0.92\textwidth]{figures/fig1_markout_curves.png}
-\caption{Post-fill markout decay $\mathbb{E}[\text{Markout}(\tau)]$ stratified by market-maker latency.}
+\includegraphics[width=0.82\textwidth]{figures/fig1_retention_vs_delta.pdf}
+\caption{Edge retention at $\tau = 2.5\,\mu\text{s}$ vs.\ relative latency $\Delta = \delta_{\text{MM}} - \delta_{\text{inf}}$ across two taker baselines.}
 \end{figure}
+
+Three observations govern the damage curve. First, markout at $2.5\,\mu\text{s}$ changes sign in point estimate within $25\,\text{ns}$ of falling behind the taker, and is negative with a 95\% CI excluding zero by $+50\,\text{ns}$ (taker $= 50\,\text{ns}$) and $+25\,\text{ns}$ (taker $= 200\,\text{ns}$); beyond that threshold, retention keeps falling to $-46.6\%$ at $\Delta = +350\,\text{ns}$ (taker $= 50\,\text{ns}$) even as raw terminal PnL plateaus. Second, outcomes are not purely a function of $\Delta$: at $\Delta = 0$, retention is $+24.0\%$ when $\delta_{\text{inf}} = 50\,\text{ns}$ versus $+11.4\%$ when $\delta_{\text{inf}} = 200\,\text{ns}$ (baseline sensitivity; fluctuations at $\Delta \le 0$ lie within bootstrap noise). Third, because the simulator charges zero fees, the gap between PnL per lot and $10\,\mu\text{s}$ markout ($\text{resid}_{>10}$) is $-0.413$ to $-0.665\text{ ticks/lot}$; its source is not yet decomposed and may also reflect weighting differences between per-fill markouts and per-seed PnL ratios.
 
 \begin{figure}[h]
 \centering
-\includegraphics[width=0.95\textwidth]{figures/fig2_cancel_race_cliff.png}
-\caption{Terminal MtM PnL (with 95\% bootstrap CIs) and Cancel-Race Win Rate decay.}
+\includegraphics[width=0.95\textwidth]{figures/fig2_waterfall_delta0_delta200.pdf}
+\caption{Per-lot PnL decomposition at parity ($\Delta = 0$) and late ($\Delta = +200\,\text{ns}$) for $\delta_{\text{inf}} = 50\,\text{ns}$.}
 \end{figure}
 
-\subsection{Tail Jitter at Constant Median \& Queue-Priority Crowding}
-In Experiment 2, we hold median latency fixed at $p_{50} = 250\,\text{ns}$ ($50\,\text{ns}$ floor plus lognormal jitter with $\mu = \ln 200$) while varying $\sigma \in \{0.0, 0.5, 1.0, 1.5\}$. Increasing $p_{99}$ from $250\,\text{ns}$ to $6604\,\text{ns}$ degrades $\text{CRWR}$ from $92.22\%$ to $66.12\%$ and worsens mean PnL from $-118.58$ to $-297.20\text{ ticks}$, while terminal inventory standard deviation jumps from $4.27$ to $12.71\text{ lots}$ at $\sigma = 1.0$.
+\section{Experiment 2: Mean-Matched Tail Jitter}
+Holding median latency fixed at $250\,\text{ns}$ allows mean latency to drift upward with $\sigma$, confounding variance with mean delay (producing $-291.65\text{ ticks}$ at $\sigma = 1.5$, or $2.46\times$). Holding \emph{mean} one-way latency fixed at $250\,\text{ns}$ ($\mu = \ln 200 - \sigma^2/2$, $50\,\text{ns}$ deterministic floor) isolates heavy-tailed variance:
 
-\begin{figure}[h]
+\begin{table}[h]
 \centering
-\includegraphics[width=0.95\textwidth]{figures/fig3_jitter_vs_deterministic.png}
-\caption{Impact of lognormal tail jitter at constant median latency ($p_{50} = 250\,\text{ns}$).}
-\end{figure}
+\small
+\begin{tabular}{rrrrr}
+\toprule
+Jitter $\sigma$ & Mean-Matched PnL (95\% CI) & CRWR & Median-Fixed PnL (Confounded) & CRWR \\
+\midrule
+0.0 & $-118.58\;[-147.66, -90.86]$ & $92.22\%$ & $-118.58\;[-147.66, -90.86]$ & $92.22\%$ \\
+0.5 & $-186.44\;[-234.19, -138.45]$ & $80.66\%$ & $-189.29\;[-229.13, -150.62]$ & $78.37\%$ \\
+1.0 & $-234.79\;[-287.34, -184.89]$ & $76.65\%$ & $-261.53\;[-331.59, -198.50]$ & $72.16\%$ \\
+1.5 & $-207.43\;[-250.93, -164.28]$ & $77.43\%$ & $-291.65\;[-342.69, -236.76]$ & $66.66\%$ \\
+\bottomrule
+\end{tabular}
+\caption{Lognormal tail jitter sweep across $R = 40$ CRN seeds with deterministic \texttt{crc32} seeding.}
+\end{table}
 
-In Experiment 3, placing a fast market maker ($50\,\text{ns}$) and a slow market maker ($300\,\text{ns}$) on the same book demonstrates queue-priority crowding: the fast quoter cancels ahead of informed sweeps ($\text{CRWR} = 98.51\%$, mean PnL $= -5.51\text{ ticks}$), leaving the slower quoter stranded at the front of the queue ($\text{CRWR} = 90.67\%$, adverse selection $= 1.1714\text{ ticks/lot}$, mean PnL $= -123.20\text{ ticks}$).
+Mean-matched jitter raises mean loss to $1.75\text{--}1.98\times$ at $\sigma \ge 1.0$ (whose bootstrap CIs overlap substantially). Proposed mechanisms such as spike-clustered stale exposure or in-flight cancel-replace reordering remain uninstrumented hypotheses for future work.
+
+\section{Experiment 3: Queue-Priority Crowding Control (Not Detected)}
+Under same-book competition, a $300\,\text{ns}$ maker quoting alongside a $50\,\text{ns}$ competitor loses $-123.20\text{ ticks}$. Introducing a solo control at $300\,\text{ns}$ yields a mean loss of $-115.66\text{ ticks}$. The paired difference ($\text{slow\_with} - \text{slow\_alone}$) across the $R = 40$ CRN seeds is $-7.54\text{ ticks}$ ($\text{SE} = 11.85$, 95\% bootstrap CI $[-31.64, +15.55]$). No crowding effect is detected—though effects up to $\sim 30\text{ ticks}$ cannot be ruled out—indicating that the gap between a $50\,\text{ns}$ and $300\,\text{ns}$ maker is dominated by individual latency.
+
+\section{Verification \& Reproducibility}
+All RNG jitter streams use deterministic \texttt{zlib.crc32} seeding in \texttt{src/queueedge/exchange/latency.py} (verified across two independent runs via file hash comparison). Thirty-two unit and \texttt{Hypothesis} property tests verify volume conservation, FIFO queue monotonicity, strictly positive resting quantities, and non-crossed books. All results are derived from a single synthetic setup with one quoting strategy and illustrate causal mechanisms rather than live L2/L3 venue calibrations. Event rates are highly compressed (about $2.5$ million noise arrivals per second and one fundamental jump every $7\,\mu\text{s}$ on average).
 
 \end{document}
